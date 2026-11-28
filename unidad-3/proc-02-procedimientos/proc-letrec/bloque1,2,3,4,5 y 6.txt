@@ -1,0 +1,353 @@
+BLOQUE 1
+
+1.1 fib
+
+let hazfib = proc (g)
+               proc (n)
+                 if less?(n, 2)
+                 then n
+                 else +(((g g) -(n, 1)), ((g g) -(n, 2)))
+in let fib = (hazfib hazfib)
+   in +((fib 5), (fib 6))
+
+= 13   (fib 5 = 5 y fib 6 = 8)
+
+1.2 largo
+
+let hazlargo = proc (g)
+                 proc (l)
+                   if null?(l)
+                   then 0
+                   else +(1, ((g g) cdr(l)))
+in let largo = (hazlargo hazlargo)
+   in (largo list(7, 8, 9))
+
+= 3
+
+Las corri en proc-02-procedimientos con make run y en un archivo con #lang proc, dieron 13 y 3.
+Tambien quedaron como pruebas en proc-letrec/tests/main-tests.rkt (;; bloque 1)
+
+
+
+BLOQUE 2
+
+Pasaron sin cambios:
+- el nombre f (fib, largo), queda como el nombre del let de adentro: let fib = (hazfib hazfib)
+- el parametro x (n, l), queda en el proc de adentro: proc (n)
+- el cuerpo del letrec e2 completo: +((fib 5), (fib 6)) y (largo list(7, 8, 9))
+- del cuerpo del procedimiento e1, todo lo que no es f (el if, less?, null?, las restas, cdr)
+
+Al cuerpo del procedimiento le cambie cada fib por (g g) y lo meti adentro de
+proc (g) proc (n). Al cuerpo del letrec no le cambie nada, ahi fib si existe porque
+let fib = (hazfib hazfib) lo vincula. En el cuerpo del procedimiento no existe, es el mismo
+problema del let de suma: el proc se crea antes de que fib este vinculado. Por eso se cambia
+por (g g), que si existe porque g es parametro.
+
+---
+
+Regla (primera version, sale directo del bloque 1):
+
+letrec f(x) = e1 in e2   ⇝   let hazf = proc (g) proc (x) e1[f := (g g)]
+                              in let f = (hazf hazf)
+                                 in e2
+
+e1[f := (g g)] es e1 con cada f cambiada por (g g)
+
+---
+
+No, en esta e1 no pasa entero, hay que meterse a cambiar las f. La clausula tendria que recorrer
+e1 completo, con una clausula por cada constructo del lenguaje (como el mismo desugar), cambiar
+cada (var-exp f) por (call-exp (var-exp 'g) (var-exp 'g)), y no meterse donde un let, proc o
+unpack vuelve a vincular f, porque ahi f ya es otra variable.
+Ej: en letrec f(x) = let f = 5 in f in (f 1) la f de adentro del let es el 5, no hay que cambiarla.
+
+---
+
+Con la sugerencia: en vez de cambiar las f, hacer que adentro del cuerpo f valga lo mismo que
+(g g). El constructo de PROC que vincula un nombre a un valor es let:
+
+let f = (g g) in e1
+
+Va adentro del proc (x), justo antes de e1, para que (g g) se evalue hasta que alguien llama al
+procedimiento. Si lo pongo antes del proc (x), al hacer (hazf hazf) se evalua (g g), que es
+otra vez (hazf hazf), que vuelve a evaluar (g g)... y nunca termina. Lo probe asi y se quedo
+trabado, lo tuve que parar.
+
+Regla (la que implemente en el bloque 3):
+
+letrec f(x) = e1 in e2   ⇝   let g = proc (g) proc (x) let f = (g g) in e1
+                              in let f = (g g)
+                                 in e2
+
+Al auxiliar le puse g, igual que a su parametro, porque g siempre vale el auxiliar. Asi adentro
+y afuera es lo mismo: let f = (g g). Ahora e1 pasa entero igual que en letproc, la clausula ya
+no lo recorre, solo construye el arbol y lo vuelve a pasar por desugar.
+
+
+
+BLOQUE 3
+
+Copie proc-02-procedimientos como proc-letrec y pegue el codigo de la hoja:
+- lexer.rkt: LETREC al final de define-empty-tokens y de token-names, 'LETREC "letrec" al final
+  de empty-token-texts y la regla ["letrec" (token-LETREC)] junto a la de "proc"
+- parser.rkt: la produccion de letrec junto a la de proc
+- ast.rkt: el struct letrec-exp, su contrato y (letrec-exp? obj) en expression?
+- Makefile: PKG := proc-letrec, si no make install instala la carpeta de proc-02
+
+La clausula en desugar.rkt (primera version, con g):
+
+[(letrec-exp f x e1 e2)
+ (desugar (let-exp 'g
+                   (proc-exp 'g (proc-exp x (let-exp f (call-exp (var-exp 'g) (var-exp 'g)) e1)))
+                   (let-exp f (call-exp (var-exp 'g) (var-exp 'g)) e2)))]
+
+Con make run:
+suma  => 21
+fib   => 13
+largo => 3
+
+---
+
+interp.rkt, env.rkt y env-impl-struct.rkt. La ruta 2 agrega extend-env-rec al entorno
+(env-impl-struct.rkt, y su contrato en env.rkt) y una clausula de letrec-exp en value-of
+(interp.rkt). Yo solo toque lo de la sintaxis (lexer, parser, ast) y desugar. value-of nunca
+ve un letrec.
+desugar.rkt lo tocan las dos: la ruta 2 para reconstruir letrec como nucleo y yo para traducirlo.
+
+
+
+BLOQUE 4
+
+Con la primera version (g fijo) los dos programas fallan, y los dos tenian que valer 16:
+
+let g = 10
+in letrec suma(n) = if zero?(n) then g else +(n, (suma -(n, 1)))
+   in (suma 3)
+=> val->int: Esperaba un entero pero me diste <proc (g)>
+
+let g = 10
+in letrec suma(n) = if zero?(n) then 0 else +(n, (suma -(n, 1)))
+   in +((suma 3), g)
+=> val->int: Esperaba un entero pero me diste <proc (g)>
+
+---
+
+Traduccion a mano del primero:
+
+let g = 10
+in let g = proc (g)
+             proc (n)
+               let suma = (g g)
+               in if zero?(n) then g else +(n, (suma -(n, 1)))
+   in let suma = (g g)
+      in (suma 3)
+
+Que g encuentra cada g:
+- let g = 10: es el 10, pero el let g = proc (g) ... de abajo lo tapa y nadie lo llega a ver
+- let g = proc (g) ...: desde aqui g es el auxiliar
+- proc (g): el parametro, recibe el auxiliar porque siempre se llama como (g g)
+- (g g) de adentro: el parametro, o sea el auxiliar, bien
+- (g g) de afuera, el de let suma = (g g): el auxiliar del let g, bien
+- then g: tenia que ser el 10, pero encuentra el parametro g, que es el auxiliar. Cuando n llega
+  a 0 suma devuelve <proc (g)> y luego +(1, <proc (g)>) truena
+
+Traduccion a mano del segundo:
+
+let g = 10
+in let g = proc (g)
+             proc (n)
+               let suma = (g g)
+               in if zero?(n) then 0 else +(n, (suma -(n, 1)))
+   in let suma = (g g)
+      in +((suma 3), g)
+
+Aqui (suma 3) si da 6, el cuerpo no usa g. El que falla es el g de +((suma 3), g): tenia que ser
+el 10, pero el let g = proc (g) ... de la traduccion lo tapa, entonces es el auxiliar y
++(6, <proc (g)>) truena.
+
+En el primero g se roba el nombre adentro de e1 (por el parametro g) y en el segundo adentro de e2
+(por el let g de afuera). Las dos veces sale <proc (g)>, un procedimiento que quien escribio el
+programa nunca escribio.
+
+---
+
+Cualquier nombre fijo tiene el mismo problema con algun programa que ya lo use. El nombre que ya
+esta tapado dentro del cuerpo del procedimiento y dentro del cuerpo del letrec es f: en e1 f es
+el procedimiento y en e2 tambien, letrec la vincula en los dos. Si el programa tenia otra f
+afuera, ni e1 ni e2 la pueden ver. Entonces si el auxiliar y su parametro se llaman f no tapan
+nada que el programa pueda ver.
+
+Regla corregida:
+
+letrec f(x) = e1 in e2   ⇝   let f = proc (f) proc (x) let f = (f f) in e1
+                              in let f = (f f)
+                                 in e2
+
+- en e2 f es (f f), el procedimiento, igual que con letrec
+- en e1 f es (f f) otra vez, el procedimiento, y x es el argumento
+- cualquier otro nombre (g o el que sea) llega a e1 y a e2 sin que nadie lo tape
+
+Con la regla y la clausula corregidas los dos programas valen 16.
+
+---
+
+Caso extra: letrec f(f) = e1 in e2, el parametro se llama igual que el procedimiento.
+En la ruta 2 adentro de e1 f es el parametro. Con la regla corregida (f f) agarra el argumento
+en vez del auxiliar: letrec f(f) = f in (f 5) da
+val->proc: Esperaba un procedimiento pero me diste 5
+y tenia que dar 5. Como adentro de e1 f es el parametro, e1 no se puede llamar a si mismo y no
+hace falta recursion:
+
+letrec f(f) = e1 in e2   ⇝   let f = proc (f) e1 in e2
+
+La clausula pregunta (equal? f x) y en ese caso usa esta. Con eso da 5.
+
+La primera version quedo comentada en desugar.rkt, arriba de la buena.
+Las pruebas de los dos programas y la de f(f) estan en tests/main-tests.rkt (;; bloque 4).
+make test en proc-letrec: 373 tests passed (las 356 que ya traia y 17 de letrec).
+
+
+
+BLOQUE 5
+
+let hazsuma = proc (g)
+                proc (n)
+                  if zero?(n)
+                  then 0
+                  else +(n, ((g g) -(n, 1)))
+in let suma = (hazsuma hazsuma)
+   in (suma 2)
+
+= 3
+
+cuerpo = if zero?(n) then 0 else +(n, ((g g) -(n, 1)))
+ρ0 = [] el entorno vacio con que arranca run
+
+Instruccion: escribe el valor de hazsuma y el de suma, como clausura(x, cuerpo, ρ). Despues
+escribe el entorno en que corre cuerpo en la llamada (suma 2), y en las dos llamadas que vienen
+despues.
+
+hazsuma = clausura(g, proc (n) cuerpo, ρ0)
+suma    = clausura(n, cuerpo, [g=hazsuma]ρ0)
+        = clausura(n, cuerpo, [g=clausura(g, proc (n) cuerpo, ρ0)]ρ0)
+
+suma sale de (hazsuma hazsuma): el cuerpo de hazsuma, proc (n) cuerpo, se evalua en ρ0
+extendido con g=hazsuma.
+
+Entornos en que corre cuerpo:
+(suma 2)          [n=2][g=clausura(g, proc (n) cuerpo, ρ0)]ρ0
+la siguiente      [n=1][g=clausura(g, proc (n) cuerpo, ρ0)]ρ0
+la siguiente      [n=0][g=clausura(g, proc (n) cuerpo, ρ0)]ρ0   aqui zero?(n) y devuelve 0
+
+Entre cada una se evalua (g g) = (hazsuma hazsuma), que es una llamada a hazsuma con su cuerpo
+corriendo en [g=clausura(g, proc (n) cuerpo, ρ0)]ρ0. Lo revise imprimiendo el entorno en
+apply-procedure y salen asi.
+
+---
+
+1. ¿Que valor da (g g) cada vez que el cuerpo lo evalua? ¿En que se parece al valor de suma?
+
+Siempre da clausura(n, cuerpo, [g=clausura(g, proc (n) cuerpo, ρ0)]ρ0). Es el mismo valor que
+suma: mismo parametro, mismo cuerpo y mismo entorno. Es una copia de suma que se arma en ese
+momento.
+
+2. ¿Aparece suma en algun entorno en que corre cuerpo? Entonces, ¿como se llama a si mismo?
+
+No. suma solo esta en el entorno del in (suma 2), [suma=...][hazsuma=...]ρ0, y cuerpo nunca corre
+ahi, corre en el entorno de la clausura extendido con n, que solo tiene g. No se llama a si mismo
+por nombre, se vuelve a construir: g es hazsuma, la que fabrica a suma, y (g g) = (hazsuma hazsuma)
+arma otra vez a suma. A esa copia es a la que llama.
+
+3. En la ruta 2, ¿quien construye la clausura de suma cada vez que el cuerpo la necesita? ¿Y en la
+ruta 3?
+
+Ruta 2: apply-env. Cuando el cuerpo busca suma, el nodo extend-env-rec arma
+(procval (closure y e1 env)) con env el mismo nodo. La arma cada vez que se busca suma, sin
+llamar a ningun procedimiento.
+
+Ruta 3: el mismo programa. Al entrar a cada llamada, let f = (f f) llama al auxiliar, y el
+cuerpo del auxiliar es proc (x) ..., que al evaluarse en value-of crea la clausura. El entorno no
+sabe nada de letrec, es una llamada normal del programa traducido. Ademas se arma en cada
+llamada aunque e1 no la use, por ejemplo en el caso base.
+
+
+
+BLOQUE 6
+
+Las rutas 2 y 3 dan el mismo lenguaje. Lo comprobe corriendo 21 programas con letrec en las dos
+(suma, fib, largo, los del bloque 4, f(f), letrec anidados, errores) y dan lo mismo, hasta los
+mensajes de error.
+
+1. Que partes del interprete hay que cambiar, y que pasaria con letrec si cambia el entorno
+
+Ruta 2: la sintaxis (lexer, parser, ast), desugar para reconstruir letrec como nucleo, value-of
+(interp.rkt) y el entorno (env-impl-struct.rkt y env.rkt). Y en este codigo hay un problema mas:
+apply-env tiene que construir clausuras, entonces env-impl-struct.rkt necesita closure de
+procs.rkt, pero procs.rkt importa env.rkt y env.rkt importa env-impl-struct.rkt. Es un ciclo de
+require y Racket no lo admite (es lo mismo que explica el README de por que env.rkt toma denval?
+de vals-impl.rkt). Pegando el codigo de la ruta 2 tal cual en una copia aparte da
+standard-module-name-resolver: cycle in loading. Para que funcione hay que sacar la clausura de
+procs.rkt a un modulo que no importe nada (yo la movi a vals-impl.rkt), o sea tambien se tocan
+procs.rkt, vals-impl.rkt y vals.rkt.
+
+Si mas adelante cambia la representacion del entorno (con listas como el env-impl-lists.rkt de
+la unidad 1, o recortado como el restrict-env de los ejercicios de la unidad 2), hay que volver a
+hacer extend-env-rec y su caso de apply-env para cada representacion, y el entorno circular no
+siempre es facil de representar.
+
+Ruta 3: la sintaxis y una clausula de desugar. value-of, el entorno, procs y vals no se tocan.
+Si cambia el entorno, letrec sigue funcionando sin cambiar nada, porque la traduccion solo usa
+let, proc y llamadas, que cualquier version del interprete ya sabe hacer.
+
+2. Cuantas llamadas a procedimientos hace (suma 3) en cada ruta
+
+Ruta 2: 4 llamadas, (suma 3), (suma 2), (suma 1) y (suma 0). La clausura la arma apply-env cada
+vez que se busca suma, sin llamar a nadie.
+
+Ruta 3: 9 llamadas. La traduccion es:
+
+let suma = proc (suma) proc (n) let suma = (suma suma) in cuerpo
+in let suma = (suma suma)
+   in (suma 3)
+
+- 1 por el (suma suma) de afuera
+- 4 por (suma 3), (suma 2), (suma 1) y (suma 0)
+- 4 por el (suma suma) que hace cada una de esas al entrar, aunque (suma 0) ya no lo usa
+
+En general (suma n) hace n+1 llamadas en la ruta 2 y 2n+3 en la ruta 3, mas del doble. Tambien
+arma mas clausuras: 6 contra 4 con (suma 3). La ruta 1 a mano hace 2n+2, 8 con (suma 3), porque
+ahi (g g) solo se evalua en el else.
+Conte las llamadas poniendo un contador en apply-procedure, y con (suma 10) dio 11 y 23.
+
+3. Que programa corre de verdad, y que ve quien lo escribio si algo sale mal
+
+Ruta 2: corre el programa que se escribio, value-of evalua el letrec tal cual. Si se ve el valor
+con run en DrRacket, run "letrec f(x) = x in f" da
+(procval (closure 'x (var-exp 'x) #<extend-env-rec>)), el cuerpo es el que escribio el usuario.
+
+Ruta 3: corre la traduccion, con un proc (f), varios (f f) y lets que nadie escribio. El mismo
+run da (procval (closure 'x (let-exp 'f (call-exp (var-exp 'f) (var-exp 'f)) (var-exp 'x)) #<extend-env>))
+y si se cuentan las llamadas salen las del (f f), que no estan en el programa. Los mensajes de
+error salen iguales que en la ruta 2, pero solo porque la regla cuida los nombres: con la primera
+version del bloque 4 el usuario veia <proc (g)>, un procedimiento que nunca escribio, sin forma
+de saber de donde salio. Y si mas adelante los errores de value-of dicen donde ocurrieron, los
+nodos que inventa desugar no tienen un lugar en el texto original.
+
+---
+
+Ruta 2
+Habilita: corre lo que se escribio y es mas barata (n+1 llamadas contra 2n+3). La clausura de suma
+tiene el cuerpo original, y que funcione no depende de escoger bien los nombres de una traduccion.
+Sacrifica: hay que meterse con value-of y con el entorno, el entorno queda amarrado a como se
+representan los procedimientos (el ciclo de require), y cada representacion nueva del entorno
+tiene que volver a implementar extend-env-rec.
+
+Ruta 3
+Habilita: el nucleo no cambia, value-of y el entorno ni se enteran de letrec. Es una clausula de
+desugar y aguanta cualquier cambio del entorno. Tambien deja claro que PROC ya podia hacer
+recursion (ruta 1), letrec solo la hace comoda de escribir.
+Sacrifica: mas del doble de llamadas y una clausura nueva en cada llamada, lo que corre no es lo
+que se escribio, y que sea correcta depende de cuidar los nombres (bloque 4, y el caso f(f)).
+
+Ninguna es mejor en todo: la ruta 2 paga en mantenimiento lo que la ruta 3 paga en llamadas y en
+que lo que corre ya no es lo que se escribio.
